@@ -161,8 +161,8 @@ class PathResourceLookupFunctionTests {
 		// Only ASCII hexadecimal digits are accepted in escape sequences (here fullwidth '２' and 'Ｅ')
 		assertThatIllegalArgumentException().isThrownBy(() ->
 				function.apply(initRequest("GET", "/resources/%２Ｅ")));
-		assertThatIllegalArgumentException().isThrownBy(() ->
-				function.apply(initRequest("GET", "/resources/%２Ｅ%２Ｅ/secret.txt")));
+		// Rejected up front as an encoded traversal (CVE-2024-38816 isInvalidEncodedInputPath)
+		assertThat(function.apply(initRequest("GET", "/resources/%２Ｅ%２Ｅ/secret.txt"))).isEmpty();
 	}
 
 	private Resource initFileSystemLocation() throws IOException {
