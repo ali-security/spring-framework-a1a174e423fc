@@ -38,7 +38,6 @@ import org.springframework.web.servlet.handler.PathPatternsTestUtils;
 import org.springframework.web.testfixture.servlet.MockHttpServletRequest;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 /**
  * @author Arjen Poutsma
@@ -159,8 +158,8 @@ class PathResourceLookupFunctionTests {
 		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", initFileSystemLocation());
 
 		// Only ASCII hexadecimal digits are accepted in escape sequences (here fullwidth '２' and 'Ｅ')
-		assertThatIllegalArgumentException().isThrownBy(() ->
-				function.apply(initRequest("GET", "/resources/%２Ｅ")));
+		// the CVE-2024-38819 path normalization treats the decode failure as an invalid path
+		assertThat(function.apply(initRequest("GET", "/resources/%２Ｅ"))).isEmpty();
 		// Rejected up front as an encoded traversal (CVE-2024-38816 isInvalidEncodedInputPath)
 		assertThat(function.apply(initRequest("GET", "/resources/%２Ｅ%２Ｅ/secret.txt"))).isEmpty();
 	}
@@ -170,6 +169,40 @@ class PathResourceLookupFunctionTests {
 		Files.write(location.resolve("response.txt"), "public".getBytes(StandardCharsets.UTF_8));
 		Files.write(this.tempDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
 		return new FileSystemResource(location.toString() + "/");
+	}
+
+	@Test  // gh-33689
+	void encodedPathWithinLocation() throws Exception {
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", fileSystemLocation());
+		ServerRequest request = initRequest("GET", "/resources/response.txt");
+
+		Optional<Resource> result = function.apply(request);
+		assertThat(result).isPresent();
+
+		File expected = new ClassPathResource("child/response.txt", getClass()).getFile();
+		assertThat(result.get().getFile().getCanonicalFile()).isEqualTo(expected.getCanonicalFile());
+	}
+
+	@ParameterizedTest  // gh-33689
+	@ValueSource(strings = {
+			"..%2Fresponse.txt",
+			"%2E%2E%2Fresponse.txt",
+			"test%2F..%2F..%2Fresponse.txt",
+			"..%252Fresponse.txt",
+			"%252E%252E%252Fresponse.txt",
+			"%2E%2E%252Fresponse.txt",
+			"%2F%2F%2E%2E%2F%2F%2E%2E%2Ffunction%2Fresponse.txt"
+	})
+	void encodedTraversalPathIsRejected(String requestPath) throws Exception {
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", fileSystemLocation());
+		ServerRequest request = initRequest("GET", "/resources/" + requestPath);
+
+		assertThat(function.apply(request)).isEmpty();
+	}
+
+	private static Resource fileSystemLocation() throws Exception {
+		File dir = new ClassPathResource("org/springframework/web/servlet/function/child/").getFile();
+		return new FileSystemResource(dir.getPath() + "/");
 	}
 
 	private ServerRequest initRequest(String httpMethod, String requestUri) {
